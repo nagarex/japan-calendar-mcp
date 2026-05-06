@@ -1,0 +1,23 @@
+name: japan-calendar-mcp
+description: Japanese holiday, business day, and era (wareki) calculator for AI agents. Covers 1970-2050 with bilingual (ja/en) support.
+homepage: https://github.com/nagarex/japan-calendar-mcp
+license: MIT
+categories:
+  - date-time
+  - utilities
+  - japan
+keywords:
+  - japan
+  - calendar
+  - holiday
+  - japanese-era
+  - wareki
+  - business-day
+  - mcp
+  - bilingual
+tools:
+  - is_holiday
+  - next_business_day
+  - get_holidays
+  - business_days_between
+  - japanese_era
