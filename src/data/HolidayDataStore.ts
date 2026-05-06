@@ -63,6 +63,11 @@ export class HolidayDataStore {
       .sort((a, b) => a.date.localeCompare(b.date));
   }
 
+  loadFromText(csvText: string): void {
+    this.parse(csvText);
+    this.lastFetched = new Date();
+  }
+
   isLoaded(): boolean {
     return this.lastFetched !== null;
   }

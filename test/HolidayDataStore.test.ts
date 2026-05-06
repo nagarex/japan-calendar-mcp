@@ -1,13 +1,13 @@
 import { describe, it, expect, beforeAll } from "vitest";
 import { HolidayDataStore } from "../src/data/HolidayDataStore";
 
+const store = new HolidayDataStore();
+
+beforeAll(async () => {
+  await store.load();
+}, 30000);
+
 describe("HolidayDataStore", () => {
-  const store = new HolidayDataStore();
-
-  beforeAll(async () => {
-    await store.load();
-  });
-
   it("CSVが読み込めること", () => {
     expect(store.isLoaded()).toBe(true);
   });
