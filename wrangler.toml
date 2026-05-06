@@ -1,0 +1,7 @@
+name = "japan-calendar-mcp"
+main = "src/index.ts"
+compatibility_date = "2026-01-01"
+compatibility_flags = ["nodejs_compat"]
+
+[vars]
+CACHE_TTL_HOURS = "24"
