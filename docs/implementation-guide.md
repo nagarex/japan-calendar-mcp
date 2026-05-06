@@ -786,42 +786,45 @@ Phase 4に進む前に、以下をすべて確認すること。
 
 # Phase 4：MCPツール5種の実装
 
+> **修正済み（2026-05-06）**
+> - `Server` → `McpServer`（高レベルAPI）に変更
+> - `server.handleRequest()` は存在しない → `WebStandardStreamableHTTPServerTransport` を使用
+> - ツールパラメータは Zod スキーマで定義（SDK v1.29 以降の仕様）
+> - HolidayDataStore はモジュールレベルでキャッシュ（CSV取得コストを1回に抑える）
+
+---
+
 ## 4-1. MCPハンドラーの実装
 
 `src/mcp/handler.ts` を作成：
 
 ```typescript
-import { Server } from "@modelcontextprotocol/sdk/server/index.js";
-import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { HolidayDataStore } from "../data/HolidayDataStore";
 import { HolidayResolver } from "../services/HolidayResolver";
 import { BusinessDayCalculator } from "../services/BusinessDayCalculator";
 import { EraConverter } from "../services/EraConverter";
-import { isHolidayTool } from "./tools/isHoliday";
-import { nextBusinessDayTool } from "./tools/nextBusinessDay";
-import { getHolidaysTool } from "./tools/getHolidays";
-import { businessDaysBetweenTool } from "./tools/businessDaysBetween";
-import { japaneseEraTool } from "./tools/japaneseEra";
+import { registerIsHolidayTool } from "./tools/isHoliday";
+import { registerNextBusinessDayTool } from "./tools/nextBusinessDay";
+import { registerGetHolidaysTool } from "./tools/getHolidays";
+import { registerBusinessDaysBetweenTool } from "./tools/businessDaysBetween";
+import { registerJapaneseEraTool } from "./tools/japaneseEra";
 
-export async function createServer() {
-  const store = new HolidayDataStore();
-  await store.load();
-
+export function createMcpServer(store: HolidayDataStore): McpServer {
   const resolver = new HolidayResolver(store);
   const calculator = new BusinessDayCalculator(resolver);
   const eraConverter = new EraConverter();
 
-  const server = new Server(
-    { name: "japan-calendar-mcp", version: "1.0.0" },
-    { capabilities: { tools: {} } }
-  );
+  const server = new McpServer({
+    name: "japan-calendar-mcp",
+    version: "1.0.0",
+  });
 
-  // ツールを登録
-  isHolidayTool(server, resolver);
-  nextBusinessDayTool(server, calculator);
-  getHolidaysTool(server, store);
-  businessDaysBetweenTool(server, calculator);
-  japaneseEraTool(server, eraConverter);
+  registerIsHolidayTool(server, resolver);
+  registerNextBusinessDayTool(server, calculator);
+  registerGetHolidaysTool(server, store);
+  registerBusinessDaysBetweenTool(server, calculator);
+  registerJapaneseEraTool(server, eraConverter);
 
   return server;
 }
@@ -829,24 +832,25 @@ export async function createServer() {
 
 ---
 
-## 4-2. 各ツールの実装
+## 4-2. 各ツールの実装（Zod スキーマ使用）
 
 `src/mcp/tools/isHoliday.ts` を作成：
 
 ```typescript
-import { Server } from "@modelcontextprotocol/sdk/server/index.js";
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
 import { HolidayResolver } from "../../services/HolidayResolver";
 import { validateDate, isWeekend } from "../../utils/dateParser";
 
-export function isHolidayTool(server: Server, resolver: HolidayResolver) {
+export function registerIsHolidayTool(server: McpServer, resolver: HolidayResolver) {
   server.tool(
     "is_holiday",
     "指定した日付が日本の祝日・振替休日・土日かどうかを判定します",
     {
-      date: { type: "string", description: "日付（YYYY-MM-DD形式）" },
-      language: { type: "string", enum: ["ja", "en"], description: "出力言語（省略時: ja）" },
+      date: z.string().describe("日付（YYYY-MM-DD形式）"),
+      language: z.enum(["ja", "en"]).optional().default("ja").describe("出力言語"),
     },
-    async ({ date, language = "ja" }) => {
+    async ({ date, language }) => {
       validateDate(date);
       const holiday = resolver.resolve(date);
       const weekend = isWeekend(date);
@@ -854,7 +858,7 @@ export function isHolidayTool(server: Server, resolver: HolidayResolver) {
       if (holiday) {
         return {
           content: [{
-            type: "text",
+            type: "text" as const,
             text: JSON.stringify({
               date,
               is_holiday: true,
@@ -862,28 +866,176 @@ export function isHolidayTool(server: Server, resolver: HolidayResolver) {
               name_ja: holiday.name,
               name_en: holiday.nameEn,
               type: holiday.type,
-            })
-          }]
+            }),
+          }],
         };
       }
 
       return {
         content: [{
-          type: "text",
+          type: "text" as const,
           text: JSON.stringify({
             date,
             is_holiday: false,
             is_weekend: weekend,
             is_business_day: !weekend,
-          })
-        }]
+          }),
+        }],
       };
     }
   );
 }
 ```
 
-> 残り4ツール（nextBusinessDay / getHolidays / businessDaysBetween / japaneseEra）も同様のパターンで `src/mcp/tools/` 配下に作成する。
+`src/mcp/tools/nextBusinessDay.ts` を作成：
+
+```typescript
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
+import { BusinessDayCalculator } from "../../services/BusinessDayCalculator";
+import { validateDate } from "../../utils/dateParser";
+
+export function registerNextBusinessDayTool(server: McpServer, calculator: BusinessDayCalculator) {
+  server.tool(
+    "next_business_day",
+    "指定した日付からN営業日後の日付を計算します",
+    {
+      start_date: z.string().describe("起算日（YYYY-MM-DD形式）"),
+      days: z.number().int().min(1).max(365).describe("営業日数（1〜365）"),
+    },
+    async ({ start_date, days }) => {
+      validateDate(start_date);
+      const { resultDate, skippedDates } = calculator.nextBusinessDay(start_date, days);
+      return {
+        content: [{
+          type: "text" as const,
+          text: JSON.stringify({
+            start_date,
+            days,
+            result_date: resultDate,
+            skipped_dates: skippedDates,
+            skipped_count: skippedDates.length,
+          }),
+        }],
+      };
+    }
+  );
+}
+```
+
+`src/mcp/tools/getHolidays.ts` を作成：
+
+```typescript
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
+import { HolidayDataStore } from "../../data/HolidayDataStore";
+
+export function registerGetHolidaysTool(server: McpServer, store: HolidayDataStore) {
+  server.tool(
+    "get_holidays",
+    "指定した年・月の日本の祝日一覧を取得します",
+    {
+      year: z.number().int().min(1970).max(2050).describe("年（1970〜2050）"),
+      month: z.number().int().min(1).max(12).optional().describe("月（1〜12、省略時は年間全件）"),
+      language: z.enum(["ja", "en"]).optional().default("ja").describe("出力言語"),
+    },
+    async ({ year, month, language }) => {
+      const holidays = store.getByYear(year, month);
+      const result = holidays.map((h) => ({
+        date: h.date,
+        name: language === "en" ? h.nameEn : h.name,
+        name_ja: h.name,
+        name_en: h.nameEn,
+        type: h.type,
+      }));
+      return {
+        content: [{
+          type: "text" as const,
+          text: JSON.stringify({
+            year,
+            month: month ?? null,
+            count: result.length,
+            holidays: result,
+          }),
+        }],
+      };
+    }
+  );
+}
+```
+
+`src/mcp/tools/businessDaysBetween.ts` を作成：
+
+```typescript
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
+import { BusinessDayCalculator } from "../../services/BusinessDayCalculator";
+import { validateDate } from "../../utils/dateParser";
+
+export function registerBusinessDaysBetweenTool(server: McpServer, calculator: BusinessDayCalculator) {
+  server.tool(
+    "business_days_between",
+    "2つの日付の間の営業日数・祝日数・土日数を計算します",
+    {
+      start_date: z.string().describe("開始日（YYYY-MM-DD形式、この日を含む）"),
+      end_date: z.string().describe("終了日（YYYY-MM-DD形式、この日を含まない）"),
+    },
+    async ({ start_date, end_date }) => {
+      validateDate(start_date);
+      validateDate(end_date);
+      if (end_date <= start_date) {
+        throw new Error("INVALID_DATE_RANGE: end_date は start_date より後の日付を指定してください");
+      }
+      const result = calculator.businessDaysBetween(start_date, end_date);
+      return {
+        content: [{
+          type: "text" as const,
+          text: JSON.stringify({ start_date, end_date, ...result }),
+        }],
+      };
+    }
+  );
+}
+```
+
+`src/mcp/tools/japaneseEra.ts` を作成：
+
+```typescript
+import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
+import { z } from "zod";
+import { EraConverter } from "../../services/EraConverter";
+
+export function registerJapaneseEraTool(server: McpServer, converter: EraConverter) {
+  server.tool(
+    "japanese_era",
+    "西暦⇔和暦（元号）の変換を行います。western_year か (era_name + era_year) のどちらかを指定してください",
+    {
+      western_year: z.number().int().min(1868).max(9999).optional().describe("西暦年"),
+      era_name: z.string().optional().describe("元号名（明治・大正・昭和・平成・令和）"),
+      era_year: z.number().int().min(1).optional().describe("元号年"),
+    },
+    async ({ western_year, era_name, era_year }) => {
+      if (western_year !== undefined) {
+        return {
+          content: [{
+            type: "text" as const,
+            text: JSON.stringify(converter.fromWestern(western_year)),
+          }],
+        };
+      }
+      if (era_name !== undefined && era_year !== undefined) {
+        return {
+          content: [{
+            type: "text" as const,
+            text: JSON.stringify(converter.fromEra(era_name, era_year)),
+          }],
+        };
+      }
+      throw new Error("INVALID_INPUT: western_year か (era_name + era_year) のどちらかを指定してください");
+    }
+  );
+}
+```
 
 ---
 
@@ -892,18 +1044,29 @@ export function isHolidayTool(server: Server, resolver: HolidayResolver) {
 `src/index.ts` を以下に書き換える：
 
 ```typescript
-import { createServer } from "./mcp/handler";
+import { createMcpServer } from "./mcp/handler";
+import { HolidayDataStore } from "./data/HolidayDataStore";
+import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 
-let serverPromise: ReturnType<typeof createServer> | null = null;
+let storePromise: Promise<HolidayDataStore> | null = null;
+
+function getStore(): Promise<HolidayDataStore> {
+  if (!storePromise) {
+    const store = new HolidayDataStore();
+    storePromise = store.load().then(() => store);
+  }
+  return storePromise;
+}
 
 export default {
   async fetch(request: Request): Promise<Response> {
-    if (!serverPromise) {
-      serverPromise = createServer();
-    }
-    const server = await serverPromise;
-    // MCPのHTTPハンドラーへ委譲
-    return server.handleRequest(request);
+    const store = await getStore();
+    const server = createMcpServer(store);
+    const transport = new WebStandardStreamableHTTPServerTransport({
+      sessionIdGenerator: undefined,
+    });
+    await server.connect(transport);
+    return transport.handleRequest(request);
   },
 };
 ```
